@@ -3,6 +3,7 @@ export type WatermarkMode = 'erase' | 'blur'
 export interface ProcessOptions {
   watermarkMode: WatermarkMode
   blurRadius: number
+  isMobileScreenshot: boolean
   scrubAvatars: boolean
   scrubNames: boolean
 }
@@ -27,6 +28,25 @@ interface TileBackground extends Rgb {
 
 const TILE_SIZE = 64
 
+// PC divider detection looks for the subtle, near-continuous borders between
+// the app rail, conversation list, chat content and optional details panel.
+// The outer bands are excluded because window borders and controls can also
+// create long vertical edges. A detected boundary must cover most sampled
+// rows; otherwise a conservative legacy bound reserves the navigation/list
+// columns on the left. Screenshot
+// classification uses a lower threshold because it only needs supporting PC
+// evidence, while selecting the chat content boundary requires a majority-row
+// structural border.
+const PC_VERTICAL_SAMPLE_START_RATIO = 0.08
+const PC_VERTICAL_SAMPLE_END_RATIO = 0.92
+const PC_LEFT_SEARCH_START_RATIO = 0.08
+const PC_LEFT_SEARCH_END_RATIO = 0.52
+const PC_DIVIDER_MINIMUM_ROW_COVERAGE = 0.55
+const PC_CLASSIFICATION_MINIMUM_ROW_COVERAGE = 0.42
+const PC_FALLBACK_LEFT_RATIO = 0.24
+const DIVIDER_MINIMUM_LUMINANCE_DELTA = 2
+const DIVIDER_MAXIMUM_LUMINANCE_DELTA = 35
+
 const luminance = (r: number, g: number, b: number) =>
   0.2126 * r + 0.7152 * g + 0.0722 * b
 
@@ -34,6 +54,42 @@ const median = (values: number[]) => {
   if (!values.length) return 243
   values.sort((a, b) => a - b)
   return values[Math.floor(values.length / 2)]
+}
+
+function findVerticalDivider(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  startX: number,
+  endX: number,
+) {
+  let bestX = startX
+  let bestScore = -1
+  const yStart = Math.round(height * PC_VERTICAL_SAMPLE_START_RATIO)
+  const yEnd = Math.round(height * PC_VERTICAL_SAMPLE_END_RATIO)
+  const sampleRows = Math.max(1, Math.ceil((yEnd - yStart) / 4))
+
+  for (let x = startX; x < endX; x += 1) {
+    let score = 0
+    for (let y = yStart; y < yEnd; y += 4) {
+      const offset = (y * width + x) * 4
+      const previous = offset - 4
+      const delta = Math.abs(
+        luminance(data[offset], data[offset + 1], data[offset + 2]) -
+          luminance(data[previous], data[previous + 1], data[previous + 2]),
+      )
+      if (
+        delta >= DIVIDER_MINIMUM_LUMINANCE_DELTA &&
+        delta <= DIVIDER_MAXIMUM_LUMINANCE_DELTA
+      ) score += 1
+    }
+    if (score > bestScore) {
+      bestScore = score
+      bestX = x
+    }
+  }
+
+  return { x: bestX, rate: Math.max(0, bestScore) / sampleRows }
 }
 
 export function isMobileWeComScreenshot(imageData: ImageData) {
@@ -53,27 +109,14 @@ export function isMobileWeComScreenshot(imageData: ImageData) {
   if (blueSamples / Math.max(sidebarSamples, 1) > 0.22) return false
 
   if (width > height) {
-    const startX = Math.round(width * 0.18)
-    const endX = Math.round(width * 0.4)
-    const startY = Math.round(height * 0.08)
-    const endY = Math.round(height * 0.92)
-    const sampleRows = Math.max(1, Math.ceil((endY - startY) / 4))
-    let strongestDividerRate = 0
-
-    for (let x = startX; x < endX; x += 2) {
-      let edgeSamples = 0
-      for (let y = startY; y < endY; y += 4) {
-        const offset = (y * width + x) * 4
-        const previous = offset - 4
-        const delta = Math.abs(
-          luminance(data[offset], data[offset + 1], data[offset + 2]) -
-            luminance(data[previous], data[previous + 1], data[previous + 2]),
-        )
-        if (delta >= 2 && delta <= 35) edgeSamples += 1
-      }
-      strongestDividerRate = Math.max(strongestDividerRate, edgeSamples / sampleRows)
-    }
-    if (strongestDividerRate > 0.42) return false
+    const divider = findVerticalDivider(
+      data,
+      width,
+      height,
+      Math.round(width * PC_LEFT_SEARCH_START_RATIO),
+      Math.round(width * PC_LEFT_SEARCH_END_RATIO),
+    )
+    if (divider.rate > PC_CLASSIFICATION_MINIMUM_ROW_COVERAGE) return false
   }
 
   return true
@@ -132,6 +175,7 @@ function estimateTileBackgrounds(
 function buildWatermarkMask(
   imageData: ImageData,
   backgrounds: ReturnType<typeof estimateTileBackgrounds>,
+  isMobile: boolean,
 ) {
   const { data, width, height } = imageData
   const raw = new Uint8Array(width * height)
@@ -198,8 +242,7 @@ function buildWatermarkMask(
     }
   }
 
-  const isMobile = isMobileWeComScreenshot(imageData)
-  const minimumX = isMobile ? 0 : Math.max(0, findPcContentDivider(data, width, height) - 2)
+  const minimumX = isMobile ? 0 : Math.max(0, findPcContentLeft(data, width, height) - 2)
 
   for (let y = 0; y < height; y += 1) {
     for (let x = minimumX; x < width; x += 1) {
@@ -301,10 +344,11 @@ function buildWatermarkMask(
     let head = 0
     let tail = 0
     let strongCount = 0
+    let oversized = false
     queue[tail++] = start
     visited[start] = 1
 
-    while (head < tail && tail <= maxComponent + 1) {
+    while (head < tail) {
       const current = queue[head++]
       strongCount += strongCandidates[current]
       const cx = current % width
@@ -319,12 +363,13 @@ function buildWatermarkMask(
           if (raw[next] && !visited[next]) {
             visited[next] = 1
             queue[tail++] = next
+            if (tail > maxComponent) oversized = true
           }
         }
       }
     }
 
-    if (tail >= 2 && tail <= maxComponent && strongCount > 0) {
+    if (!oversized && tail >= 2 && strongCount > 0) {
       for (let index = 0; index < tail; index += 1) {
         const pixel = queue[index]
         const px = pixel % width
@@ -348,7 +393,7 @@ function buildWatermarkMask(
   // The final watermark row on mobile screenshots can sit very close to the
   // composer. Run a narrow, color-constrained recovery pass with a smaller
   // protection radius so that row is not discarded with the input controls.
-  if (isMobileWeComScreenshot(imageData)) {
+  if (isMobile) {
     const startY = Math.round(height * 0.88)
     const endY = Math.min(height, Math.round(height * 0.935))
     for (let y = startY; y < endY; y += 1) {
@@ -427,9 +472,72 @@ function eraseWatermark(
   }
 }
 
+let canvasFilterSupported: boolean | null = null
+
+function supportsCanvasFilter() {
+  if (canvasFilterSupported !== null) return canvasFilterSupported
+  const source = document.createElement('canvas')
+  source.width = 5
+  source.height = 1
+  source.getContext('2d')!.fillRect(2, 0, 1, 1)
+  const target = document.createElement('canvas')
+  target.width = 5
+  target.height = 1
+  const context = target.getContext('2d', { willReadFrequently: true })!
+  context.filter = 'blur(2px)'
+  context.drawImage(source, 0, 0)
+  canvasFilterSupported = context.getImageData(1, 0, 1, 1).data[3] > 0
+  return canvasFilterSupported
+}
+
+function softwareBoxBlur(imageData: ImageData, radius: number) {
+  const { data, width, height } = imageData
+  const horizontal = new Uint8ClampedArray(data.length)
+  const result = new Uint8ClampedArray(data.length)
+
+  for (let y = 0; y < height; y += 1) {
+    for (let channel = 0; channel < 4; channel += 1) {
+      let sum = 0
+      for (let x = 0; x <= Math.min(width - 1, radius); x += 1) {
+        sum += data[(y * width + x) * 4 + channel]
+      }
+      for (let x = 0; x < width; x += 1) {
+        const start = Math.max(0, x - radius)
+        const end = Math.min(width - 1, x + radius)
+        horizontal[(y * width + x) * 4 + channel] = Math.round(sum / (end - start + 1))
+        const removeX = x - radius
+        const addX = x + radius + 1
+        if (removeX >= 0) sum -= data[(y * width + removeX) * 4 + channel]
+        if (addX < width) sum += data[(y * width + addX) * 4 + channel]
+      }
+    }
+  }
+
+  for (let x = 0; x < width; x += 1) {
+    for (let channel = 0; channel < 4; channel += 1) {
+      let sum = 0
+      for (let y = 0; y <= Math.min(height - 1, radius); y += 1) {
+        sum += horizontal[(y * width + x) * 4 + channel]
+      }
+      for (let y = 0; y < height; y += 1) {
+        const start = Math.max(0, y - radius)
+        const end = Math.min(height - 1, y + radius)
+        result[(y * width + x) * 4 + channel] = Math.round(sum / (end - start + 1))
+        const removeY = y - radius
+        const addY = y + radius + 1
+        if (removeY >= 0) sum -= horizontal[(removeY * width + x) * 4 + channel]
+        if (addY < height) sum += horizontal[(addY * width + x) * 4 + channel]
+      }
+    }
+  }
+
+  return result
+}
+
 function drawMaskedBlur(
   output: HTMLCanvasElement,
   source: HTMLCanvasElement,
+  sourceImageData: ImageData,
   mask: Uint8Array,
   protectedPixels: Uint8Array,
   radius: number,
@@ -500,6 +608,20 @@ function drawMaskedBlur(
     }
   }
 
+  if (!supportsCanvasFilter()) {
+    const blurredData = softwareBoxBlur(sourceImageData, effectiveRadius)
+    for (let pixel = 0; pixel < expandedMask.length; pixel += 1) {
+      if (expandedMask[pixel]) continue
+      const offset = pixel * 4
+      blurredData[offset] = sourceImageData.data[offset]
+      blurredData[offset + 1] = sourceImageData.data[offset + 1]
+      blurredData[offset + 2] = sourceImageData.data[offset + 2]
+      blurredData[offset + 3] = sourceImageData.data[offset + 3]
+    }
+    output.getContext('2d')!.putImageData(new ImageData(blurredData, width, height), 0, 0)
+    return
+  }
+
   const blurred = document.createElement('canvas')
   blurred.width = width
   blurred.height = height
@@ -567,33 +689,21 @@ function detectRowsInStrip(
   return groups
 }
 
-function findPcContentDivider(data: Uint8ClampedArray, width: number, height: number) {
-  let bestX = Math.round(width * 0.28)
-  let bestScore = -1
-  const yStart = Math.round(height * 0.08)
-  const yEnd = Math.round(height * 0.92)
-  for (let x = Math.round(width * 0.2); x < Math.round(width * 0.38); x += 1) {
-    let score = 0
-    for (let y = yStart; y < yEnd; y += 4) {
-      const offset = (y * width + x) * 4
-      const previous = offset - 4
-      const delta = Math.abs(
-        luminance(data[offset], data[offset + 1], data[offset + 2]) -
-          luminance(data[previous], data[previous + 1], data[previous + 2]),
-      )
-      if (delta >= 2 && delta <= 35) score += 1
-    }
-    if (score > bestScore) {
-      bestScore = score
-      bestX = x
-    }
-  }
-  return bestX
+function findPcContentLeft(data: Uint8ClampedArray, width: number, height: number) {
+  const leftDivider = findVerticalDivider(
+    data,
+    width,
+    height,
+    Math.round(width * PC_LEFT_SEARCH_START_RATIO),
+    Math.round(width * PC_LEFT_SEARCH_END_RATIO),
+  )
+  return leftDivider.rate >= PC_DIVIDER_MINIMUM_ROW_COVERAGE
+    ? leftDivider.x
+    : Math.round(width * PC_FALLBACK_LEFT_RATIO)
 }
 
-function detectAvatars(imageData: ImageData): Rect[] {
+function detectAvatars(imageData: ImageData, isMobile: boolean): Rect[] {
   const { data, width, height } = imageData
-  const isMobile = isMobileWeComScreenshot(imageData)
   const size = Math.round(width * (isMobile ? 0.095 : 0.041))
   const minimumHeight = size * 0.58
   const maximumHeight = size * 1.5
@@ -605,7 +715,7 @@ function detectAvatars(imageData: ImageData): Rect[] {
         { xStart: Math.round(width * 0.87), xEnd: Math.round(width * 0.99), side: 'right' as const },
       ]
     : (() => {
-        const divider = findPcContentDivider(data, width, height)
+        const divider = findPcContentLeft(data, width, height)
         return [
           {
             xStart: divider + Math.round(width * 0.008),
@@ -673,6 +783,10 @@ function hasSenderName(imageData: ImageData, avatar: Rect) {
 }
 
 function blurRectangle(canvas: HTMLCanvasElement, rectangle: Omit<Rect, 'side'>, radius: number) {
+  if (!supportsCanvasFilter()) {
+    pixelateRectangle(canvas, { ...rectangle, side: 'left' })
+    return
+  }
   const context = canvas.getContext('2d')!
   const padding = Math.ceil(radius * 2)
   const sx = Math.max(0, rectangle.x - padding)
@@ -743,7 +857,7 @@ export function processScreenshot(
   const original = sourceContext.getImageData(0, 0, source.width, source.height)
   const working = new ImageData(new Uint8ClampedArray(original.data), source.width, source.height)
   const backgrounds = estimateTileBackgrounds(working.data, source.width, source.height)
-  const detection = buildWatermarkMask(working, backgrounds)
+  const detection = buildWatermarkMask(working, backgrounds, options.isMobileScreenshot)
 
   if (options.watermarkMode === 'erase') {
     eraseWatermark(working, detection.mask, detection.backgroundColor)
@@ -753,6 +867,7 @@ export function processScreenshot(
     drawMaskedBlur(
       output,
       source,
+      original,
       detection.mask,
       detection.protectedPixels,
       options.blurRadius,
@@ -760,7 +875,7 @@ export function processScreenshot(
   }
 
   if (options.scrubAvatars || options.scrubNames) {
-    const avatars = detectAvatars(original)
+    const avatars = detectAvatars(original, options.isMobileScreenshot)
     for (const avatar of avatars) {
       if (options.scrubAvatars) pixelateRectangle(output, avatar)
       if (options.scrubNames && hasSenderName(original, avatar)) {
