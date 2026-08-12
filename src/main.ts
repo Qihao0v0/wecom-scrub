@@ -1,5 +1,5 @@
 import './style.css'
-import { isImageFileCandidate, isTestedImageFile, readTestedImageDimensions } from './image-file'
+import { inspectImageHeader, isImageFileCandidate } from './image-file'
 import { isMobileWeComScreenshot, processScreenshot, type ProcessOptions, type WatermarkMode } from './image-processing'
 import { saveResultImage } from './save-result'
 
@@ -72,7 +72,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <div class="container tool-grid">
         <div>
           <h2>${copy.inputHeading}</h2>
-          <div class="drop-zone" id="drop-zone" tabindex="0">
+          <div class="drop-zone" id="drop-zone" tabindex="0" role="button">
             <p>${copy.drop}</p>
             <button class="button button-primary" id="choose-button" type="button">${copy.choose}</button>
             <small>${copy.fileHelp}</small>
@@ -181,16 +181,9 @@ async function confirmFileBeforeDecode(
     return null
   }
 
-  if (!isTestedImageFile(file)) {
-    if (requestId !== loadRequestId) return null
-    return window.confirm(copy.untestedFormatConfirm)
-      ? { largeSizeConfirmed: false }
-      : null
-  }
-
-  let dimensions: Awaited<ReturnType<typeof readTestedImageDimensions>>
+  let inspection: Awaited<ReturnType<typeof inspectImageHeader>>
   try {
-    dimensions = await readTestedImageDimensions(file)
+    inspection = await inspectImageHeader(file)
   } catch {
     if (requestId !== loadRequestId) return null
     return window.confirm(copy.unknownImageSizeConfirm)
@@ -198,12 +191,17 @@ async function confirmFileBeforeDecode(
       : null
   }
   if (requestId !== loadRequestId) return null
-  if (!dimensions) {
+  if (!inspection.isTestedFormat) {
+    return window.confirm(copy.untestedFormatConfirm)
+      ? { largeSizeConfirmed: false }
+      : null
+  }
+  if (!inspection.dimensions) {
     return window.confirm(copy.unknownImageSizeConfirm)
       ? { largeSizeConfirmed: true }
       : null
   }
-  if (dimensions.width * dimensions.height > LARGE_IMAGE_PIXEL_COUNT) {
+  if (inspection.dimensions.width * inspection.dimensions.height > LARGE_IMAGE_PIXEL_COUNT) {
     return window.confirm(copy.largeImageConfirm)
       ? { largeSizeConfirmed: true }
       : null
@@ -258,10 +256,11 @@ async function loadFile(file: File) {
         return
       }
     }
+    const sourceContext = sourceCanvas.getContext('2d', { willReadFrequently: true })!
     sourceCanvas.width = image.naturalWidth
     sourceCanvas.height = image.naturalHeight
-    sourceCanvas.getContext('2d')!.drawImage(image, 0, 0)
-    const sourceImageData = sourceCanvas.getContext('2d', { willReadFrequently: true })!.getImageData(
+    sourceContext.drawImage(image, 0, 0)
+    const sourceImageData = sourceContext.getImageData(
       0,
       0,
       sourceCanvas.width,
@@ -296,6 +295,7 @@ function getOptions(): ProcessOptions {
   return {
     watermarkMode,
     blurRadius: Number(blurRadius.value),
+    isMobileScreenshot,
     scrubAvatars: isMobileScreenshot && scrubAvatars.checked,
     scrubNames: isMobileScreenshot && scrubNames.checked,
   }
@@ -323,6 +323,11 @@ function reset() {
 }
 
 chooseButton.addEventListener('click', () => fileInput.click())
+dropZone.addEventListener('keydown', (event) => {
+  if (event.target !== dropZone || (event.key !== 'Enter' && event.key !== ' ')) return
+  event.preventDefault()
+  fileInput.click()
+})
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0]
   if (file) {

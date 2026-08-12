@@ -3,7 +3,6 @@ export interface ImageDimensions {
   height: number
 }
 
-const TESTED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 const TESTED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp'])
 const OTHER_IMAGE_EXTENSIONS = new Set([
   'avif', 'bmp', 'gif', 'heic', 'heif', 'ico', 'jfif', 'svg', 'tif', 'tiff',
@@ -12,10 +11,6 @@ const HEADER_READ_LIMIT = 4 * 1024 * 1024
 
 function extensionOf(file: File) {
   return file.name.split('.').pop()?.toLowerCase() ?? ''
-}
-
-export function isTestedImageFile(file: File) {
-  return TESTED_MIME_TYPES.has(file.type.toLowerCase()) || TESTED_EXTENSIONS.has(extensionOf(file))
 }
 
 export function isImageFileCandidate(file: File) {
@@ -97,9 +92,22 @@ function parseWebp(bytes: Uint8Array, view: DataView): ImageDimensions | null {
   return null
 }
 
-export async function readTestedImageDimensions(file: File): Promise<ImageDimensions | null> {
+export interface ImageHeaderInspection {
+  isTestedFormat: boolean
+  dimensions: ImageDimensions | null
+}
+
+export async function inspectImageHeader(file: File): Promise<ImageHeaderInspection> {
   const buffer = await file.slice(0, Math.min(file.size, HEADER_READ_LIMIT)).arrayBuffer()
   const bytes = new Uint8Array(buffer)
   const view = new DataView(buffer)
-  return parsePng(bytes, view) ?? parseJpeg(bytes, view) ?? parseWebp(bytes, view)
+  const isPng = hasBytes(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const isJpeg = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8
+  const isWebp = bytes.length >= 12 &&
+    hasBytes(bytes, 0, [0x52, 0x49, 0x46, 0x46]) &&
+    hasBytes(bytes, 8, [0x57, 0x45, 0x42, 0x50])
+  return {
+    isTestedFormat: isPng || isJpeg || isWebp,
+    dimensions: parsePng(bytes, view) ?? parseJpeg(bytes, view) ?? parseWebp(bytes, view),
+  }
 }
