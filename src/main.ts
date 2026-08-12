@@ -8,7 +8,8 @@ const copy = {
   navInput: '图片输入',
   navResult: '结果',
   title: 'Wecom Scrub',
-  intro: '图片在浏览器本地处理。自动打码水印不一定准确，请自行重新检查。',
+  intro: '图片在浏览器本地处理。',
+  accuracyWarning: '自动打码水印不一定准确，请自行重新检查。',
   inputHeading: '上传图片',
   drop: '可选择、拖入或粘贴单张截图',
   choose: '选择本地图片按钮',
@@ -19,6 +20,7 @@ const copy = {
   blur: '高斯模糊',
   blurStrength: '模糊强度',
   privacyLegend: '隐私处理[WIP]',
+  privacyWarning: '不推荐使用，只能打码少量个人信息',
   privacyPcUnavailable: '暂不支持 PC 端截图头像与名称处理',
   avatar: '头像打码开关标签',
   name: '发送者名称打码开关；注意：不处理消息内部人名',
@@ -38,7 +40,7 @@ const copy = {
   processingStatus: '正在生成处理结果',
   doneStatus: '处理完成，请检查并保存',
   errorStatus: '图片读取或处理失败',
-  footer: '图片在浏览器本地处理。自动打码水印不一定准确，请自行重新检查。',
+  footer: '图片在浏览器本地处理。',
   fileAria: '选择本地图片',
   sourceAria: '原始图片',
   resultAria: '处理结果',
@@ -59,7 +61,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   <main id="top">
     <section class="container intro-section">
       <h1>${copy.title}</h1>
-      <p class="lead">${copy.intro}</p>
+      <p class="lead">${copy.intro}<strong>${copy.accuracyWarning}</strong></p>
     </section>
 
     <section class="tool-section" id="input">
@@ -88,7 +90,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
             </label>
           </fieldset>
           <fieldset>
-            <legend>${copy.privacyLegend}</legend>
+            <legend class="privacy-legend"><span>${copy.privacyLegend}</span> <strong>${copy.privacyWarning}</strong></legend>
             <label><input id="scrub-avatars" type="checkbox" /> ${copy.avatar}</label>
             <label><input id="scrub-names" type="checkbox" /> ${copy.name}</label>
             <small class="field-hint" id="privacy-hint" hidden>${copy.privacyPcUnavailable}</small>
@@ -118,7 +120,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     </section>
   </main>
 
-  <footer><div class="container">${copy.footer}</div></footer>
+  <footer><div class="container">${copy.footer}<strong>${copy.accuracyWarning}</strong></div></footer>
 `
 
 const fileInput = document.querySelector<HTMLInputElement>('#file-input')!

@@ -57,6 +57,8 @@ h2 { margin-bottom: 16px; font-size: 28px; }
 
 fieldset { margin: 0 0 18px; padding: 12px 16px 14px; border: 1px solid #ced4da; border-radius: 3px; background: #fff; }
 legend { width: auto; padding: 0 6px; font-weight: 700; }
+.privacy-legend { font-weight: 400; }
+.privacy-legend strong { font-weight: 700; }
 label { display: block; margin: 7px 0; }
 .disabled-option { color: #6c757d; }
 .field-hint { display: block; margin-top: 8px; color: #6c757d; }
