@@ -325,7 +325,10 @@ function reset() {
 chooseButton.addEventListener('click', () => fileInput.click())
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0]
-  if (file) void loadFile(file)
+  if (file) {
+    fileInput.value = ''
+    void loadFile(file)
+  }
 })
 
 for (const eventName of ['dragenter', 'dragover']) {

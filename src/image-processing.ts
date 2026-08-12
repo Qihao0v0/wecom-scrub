@@ -36,6 +36,39 @@ const median = (values: number[]) => {
   return values[Math.floor(values.length / 2)]
 }
 
+function findVerticalDivider(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  startX: number,
+  endX: number,
+) {
+  let bestX = startX
+  let bestScore = -1
+  const yStart = Math.round(height * 0.08)
+  const yEnd = Math.round(height * 0.92)
+  const sampleRows = Math.max(1, Math.ceil((yEnd - yStart) / 4))
+
+  for (let x = startX; x < endX; x += 1) {
+    let score = 0
+    for (let y = yStart; y < yEnd; y += 4) {
+      const offset = (y * width + x) * 4
+      const previous = offset - 4
+      const delta = Math.abs(
+        luminance(data[offset], data[offset + 1], data[offset + 2]) -
+          luminance(data[previous], data[previous + 1], data[previous + 2]),
+      )
+      if (delta >= 2 && delta <= 35) score += 1
+    }
+    if (score > bestScore) {
+      bestScore = score
+      bestX = x
+    }
+  }
+
+  return { x: bestX, rate: Math.max(0, bestScore) / sampleRows }
+}
+
 export function isMobileWeComScreenshot(imageData: ImageData) {
   const { data, width, height } = imageData
   const sidebarX = Math.min(width - 1, Math.max(1, Math.round(width * 0.025)))
@@ -53,27 +86,14 @@ export function isMobileWeComScreenshot(imageData: ImageData) {
   if (blueSamples / Math.max(sidebarSamples, 1) > 0.22) return false
 
   if (width > height) {
-    const startX = Math.round(width * 0.18)
-    const endX = Math.round(width * 0.4)
-    const startY = Math.round(height * 0.08)
-    const endY = Math.round(height * 0.92)
-    const sampleRows = Math.max(1, Math.ceil((endY - startY) / 4))
-    let strongestDividerRate = 0
-
-    for (let x = startX; x < endX; x += 2) {
-      let edgeSamples = 0
-      for (let y = startY; y < endY; y += 4) {
-        const offset = (y * width + x) * 4
-        const previous = offset - 4
-        const delta = Math.abs(
-          luminance(data[offset], data[offset + 1], data[offset + 2]) -
-            luminance(data[previous], data[previous + 1], data[previous + 2]),
-        )
-        if (delta >= 2 && delta <= 35) edgeSamples += 1
-      }
-      strongestDividerRate = Math.max(strongestDividerRate, edgeSamples / sampleRows)
-    }
-    if (strongestDividerRate > 0.42) return false
+    const divider = findVerticalDivider(
+      data,
+      width,
+      height,
+      Math.round(width * 0.08),
+      Math.round(width * 0.52),
+    )
+    if (divider.rate > 0.42) return false
   }
 
   return true
@@ -570,27 +590,13 @@ function detectRowsInStrip(
 }
 
 function findPcContentDivider(data: Uint8ClampedArray, width: number, height: number) {
-  let bestX = Math.round(width * 0.28)
-  let bestScore = -1
-  const yStart = Math.round(height * 0.08)
-  const yEnd = Math.round(height * 0.92)
-  for (let x = Math.round(width * 0.2); x < Math.round(width * 0.38); x += 1) {
-    let score = 0
-    for (let y = yStart; y < yEnd; y += 4) {
-      const offset = (y * width + x) * 4
-      const previous = offset - 4
-      const delta = Math.abs(
-        luminance(data[offset], data[offset + 1], data[offset + 2]) -
-          luminance(data[previous], data[previous + 1], data[previous + 2]),
-      )
-      if (delta >= 2 && delta <= 35) score += 1
-    }
-    if (score > bestScore) {
-      bestScore = score
-      bestX = x
-    }
-  }
-  return bestX
+  return findVerticalDivider(
+    data,
+    width,
+    height,
+    Math.round(width * 0.08),
+    Math.round(width * 0.52),
+  ).x
 }
 
 function detectAvatars(imageData: ImageData): Rect[] {
