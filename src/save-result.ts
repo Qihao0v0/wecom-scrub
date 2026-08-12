@@ -58,11 +58,7 @@ export async function saveResultImage(
     if (appleFallbackWindow) {
       appleFallbackWindow.location.replace(url)
     } else {
-      const link = document.createElement('a')
-      link.href = url
-      link.target = '_blank'
-      link.rel = 'noopener'
-      link.click()
+      window.location.assign(url)
     }
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
     return 'opened'
