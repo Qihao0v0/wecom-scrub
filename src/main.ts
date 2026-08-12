@@ -38,6 +38,7 @@ const copy = {
   processingStatus: '正在生成处理结果',
   doneStatus: '处理完成，请检查并保存',
   errorStatus: '图片读取或处理失败',
+  largeImageConfirm: '图片尺寸较大，处理时可能卡顿或被浏览器终止。是否继续？',
   footer: '图片在浏览器本地处理。自动打码水印不一定准确，请自行重新检查。',
   fileAria: '选择本地图片',
   sourceAria: '原始图片',
@@ -141,6 +142,16 @@ const privacyHint = document.querySelector<HTMLElement>('#privacy-hint')!
 let currentFileName = 'wecom-scrub.png'
 let objectUrl: string | null = null
 let isMobileScreenshot = false
+let largeImageConfirmed = false
+
+const LARGE_IMAGE_PIXEL_COUNT = 6_000_000
+
+function confirmLargeImageProcessing() {
+  if (sourceCanvas.width * sourceCanvas.height <= LARGE_IMAGE_PIXEL_COUNT) return true
+  if (largeImageConfirmed) return true
+  largeImageConfirmed = window.confirm(copy.largeImageConfirm)
+  return largeImageConfirmed
+}
 
 function setPrivacyAvailability(isMobile: boolean) {
   isMobileScreenshot = isMobile
@@ -175,6 +186,7 @@ async function loadFile(file: File) {
 
   try {
     await image.decode()
+    largeImageConfirmed = false
     sourceCanvas.width = image.naturalWidth
     sourceCanvas.height = image.naturalHeight
     sourceCanvas.getContext('2d')!.drawImage(image, 0, 0)
@@ -215,6 +227,7 @@ function getOptions(): ProcessOptions {
 function reset() {
   if (objectUrl) URL.revokeObjectURL(objectUrl)
   objectUrl = null
+  largeImageConfirmed = false
   fileInput.value = ''
   sourceCanvas.width = 0
   sourceCanvas.height = 0
@@ -265,6 +278,7 @@ document.addEventListener('paste', (event) => {
 optionsForm.addEventListener('submit', (event) => {
   event.preventDefault()
   if (!sourceCanvas.width) return
+  if (!confirmLargeImageProcessing()) return
   status.textContent = copy.processingStatus
   status.className = 'status'
   processButton.disabled = true
