@@ -301,10 +301,11 @@ function buildWatermarkMask(
     let head = 0
     let tail = 0
     let strongCount = 0
+    let oversized = false
     queue[tail++] = start
     visited[start] = 1
 
-    while (head < tail && tail <= maxComponent + 1) {
+    while (head < tail) {
       const current = queue[head++]
       strongCount += strongCandidates[current]
       const cx = current % width
@@ -319,12 +320,13 @@ function buildWatermarkMask(
           if (raw[next] && !visited[next]) {
             visited[next] = 1
             queue[tail++] = next
+            if (tail > maxComponent) oversized = true
           }
         }
       }
     }
 
-    if (tail >= 2 && tail <= maxComponent && strongCount > 0) {
+    if (!oversized && tail >= 2 && strongCount > 0) {
       for (let index = 0; index < tail; index += 1) {
         const pixel = queue[index]
         const px = pixel % width

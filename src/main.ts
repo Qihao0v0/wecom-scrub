@@ -1,4 +1,5 @@
 import './style.css'
+import { isImageFileCandidate, isTestedImageFile, readTestedImageDimensions } from './image-file'
 import { isMobileWeComScreenshot, processScreenshot, type ProcessOptions, type WatermarkMode } from './image-processing'
 import { saveResultImage } from './save-result'
 
@@ -41,6 +42,8 @@ const copy = {
   doneStatus: '处理完成，请检查并保存',
   errorStatus: '图片读取或处理失败',
   largeImageConfirm: '图片尺寸较大，处理时可能卡顿或被浏览器终止。是否继续？',
+  unknownImageSizeConfirm: '无法预先读取图片尺寸，处理时可能卡顿或被浏览器终止。是否继续？',
+  untestedFormatConfirm: '你输入的文件格式未经测试，存在效果不佳的风险。是否继续？',
   footer: '图片在浏览器本地处理。',
   fileAria: '选择本地图片',
   sourceAria: '原始图片',
@@ -155,6 +158,35 @@ function confirmLargeImageProcessing() {
   return largeImageConfirmed
 }
 
+async function confirmFileBeforeDecode(file: File) {
+  largeImageConfirmed = false
+  if (!isImageFileCandidate(file)) {
+    status.textContent = copy.errorStatus
+    status.className = 'status failure'
+    return false
+  }
+
+  if (!isTestedImageFile(file)) {
+    return window.confirm(copy.untestedFormatConfirm)
+  }
+
+  try {
+    const dimensions = await readTestedImageDimensions(file)
+    if (!dimensions) {
+      largeImageConfirmed = window.confirm(copy.unknownImageSizeConfirm)
+      return largeImageConfirmed
+    }
+    if (dimensions.width * dimensions.height > LARGE_IMAGE_PIXEL_COUNT) {
+      largeImageConfirmed = window.confirm(copy.largeImageConfirm)
+      return largeImageConfirmed
+    }
+  } catch {
+    largeImageConfirmed = window.confirm(copy.unknownImageSizeConfirm)
+    return largeImageConfirmed
+  }
+  return true
+}
+
 function setPrivacyAvailability(isMobile: boolean) {
   isMobileScreenshot = isMobile
   scrubAvatars.disabled = !isMobile
@@ -174,21 +206,27 @@ function setCanvasState(hasSource: boolean, hasResult: boolean) {
 }
 
 async function loadFile(file: File) {
-  if (!file.type.startsWith('image/')) {
-    status.textContent = copy.errorStatus
-    status.className = 'status failure'
-    return
-  }
+  if (!(await confirmFileBeforeDecode(file))) return
 
-  if (objectUrl) URL.revokeObjectURL(objectUrl)
-  objectUrl = URL.createObjectURL(file)
+  const nextObjectUrl = URL.createObjectURL(file)
   const image = new Image()
   image.decoding = 'async'
-  image.src = objectUrl
+  image.src = nextObjectUrl
 
   try {
     await image.decode()
-    largeImageConfirmed = false
+    if (
+      image.naturalWidth * image.naturalHeight > LARGE_IMAGE_PIXEL_COUNT &&
+      !largeImageConfirmed
+    ) {
+      largeImageConfirmed = window.confirm(copy.largeImageConfirm)
+      if (!largeImageConfirmed) {
+        URL.revokeObjectURL(nextObjectUrl)
+        return
+      }
+    }
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+    objectUrl = nextObjectUrl
     sourceCanvas.width = image.naturalWidth
     sourceCanvas.height = image.naturalHeight
     sourceCanvas.getContext('2d')!.drawImage(image, 0, 0)
@@ -211,6 +249,7 @@ async function loadFile(file: File) {
     status.className = 'status success'
     setCanvasState(true, false)
   } catch {
+    URL.revokeObjectURL(nextObjectUrl)
     status.textContent = copy.errorStatus
     status.className = 'status failure'
   }
@@ -271,9 +310,7 @@ dropZone.addEventListener('drop', (event) => {
 })
 
 document.addEventListener('paste', (event) => {
-  const file = Array.from(event.clipboardData?.files ?? []).find((item) =>
-    item.type.startsWith('image/'),
-  )
+  const file = Array.from(event.clipboardData?.files ?? []).find(isImageFileCandidate)
   if (file) void loadFile(file)
 })
 
