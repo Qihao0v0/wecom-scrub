@@ -32,10 +32,11 @@ const TILE_SIZE = 64
 // the app rail, conversation list, chat content and optional details panel.
 // The outer bands are excluded because window borders and controls can also
 // create long vertical edges. A detected boundary must cover most sampled
-// rows; otherwise conservative legacy bounds reserve the navigation/list
-// columns on the left and an optional details panel on the right. Screenshot
+// rows; otherwise a conservative legacy bound reserves the navigation/list
+// columns on the left. Screenshot
 // classification uses a lower threshold because it only needs supporting PC
-// evidence, while drawing bounds require a majority-row structural border.
+// evidence, while selecting the chat content boundary requires a majority-row
+// structural border.
 const PC_VERTICAL_SAMPLE_START_RATIO = 0.08
 const PC_VERTICAL_SAMPLE_END_RATIO = 0.92
 const PC_LEFT_SEARCH_START_RATIO = 0.08
@@ -43,7 +44,6 @@ const PC_LEFT_SEARCH_END_RATIO = 0.52
 const PC_DIVIDER_MINIMUM_ROW_COVERAGE = 0.55
 const PC_CLASSIFICATION_MINIMUM_ROW_COVERAGE = 0.42
 const PC_FALLBACK_LEFT_RATIO = 0.24
-const PC_FALLBACK_RIGHT_RATIO = 0.875
 const DIVIDER_MINIMUM_LUMINANCE_DELTA = 2
 const DIVIDER_MAXIMUM_LUMINANCE_DELTA = 35
 
@@ -242,7 +242,7 @@ function buildWatermarkMask(
     }
   }
 
-  const minimumX = isMobile ? 0 : Math.max(0, findPcContentBounds(data, width, height).left - 2)
+  const minimumX = isMobile ? 0 : Math.max(0, findPcContentLeft(data, width, height) - 2)
 
   for (let y = 0; y < height; y += 1) {
     for (let x = minimumX; x < width; x += 1) {
@@ -689,7 +689,7 @@ function detectRowsInStrip(
   return groups
 }
 
-function findPcContentBounds(data: Uint8ClampedArray, width: number, height: number) {
+function findPcContentLeft(data: Uint8ClampedArray, width: number, height: number) {
   const leftDivider = findVerticalDivider(
     data,
     width,
@@ -697,12 +697,9 @@ function findPcContentBounds(data: Uint8ClampedArray, width: number, height: num
     Math.round(width * PC_LEFT_SEARCH_START_RATIO),
     Math.round(width * PC_LEFT_SEARCH_END_RATIO),
   )
-  return {
-    left: leftDivider.rate >= PC_DIVIDER_MINIMUM_ROW_COVERAGE
-      ? leftDivider.x
-      : Math.round(width * PC_FALLBACK_LEFT_RATIO),
-    right: Math.round(width * PC_FALLBACK_RIGHT_RATIO),
-  }
+  return leftDivider.rate >= PC_DIVIDER_MINIMUM_ROW_COVERAGE
+    ? leftDivider.x
+    : Math.round(width * PC_FALLBACK_LEFT_RATIO)
 }
 
 function detectAvatars(imageData: ImageData, isMobile: boolean): Rect[] {
@@ -718,7 +715,7 @@ function detectAvatars(imageData: ImageData, isMobile: boolean): Rect[] {
         { xStart: Math.round(width * 0.87), xEnd: Math.round(width * 0.99), side: 'right' as const },
       ]
     : (() => {
-        const divider = findPcContentBounds(data, width, height).left
+        const divider = findPcContentLeft(data, width, height)
         return [
           {
             xStart: divider + Math.round(width * 0.008),
