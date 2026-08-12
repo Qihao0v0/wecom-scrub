@@ -146,45 +146,69 @@ const privacyHint = document.querySelector<HTMLElement>('#privacy-hint')!
 
 let currentFileName = 'wecom-scrub.png'
 let objectUrl: string | null = null
+let pendingObjectUrl: string | null = null
 let isMobileScreenshot = false
-let largeImageConfirmed = false
+let currentImageLargeSizeConfirmed = false
+let loadRequestId = 0
 
 const LARGE_IMAGE_PIXEL_COUNT = 6_000_000
 
-function confirmLargeImageProcessing() {
-  if (sourceCanvas.width * sourceCanvas.height <= LARGE_IMAGE_PIXEL_COUNT) return true
-  if (largeImageConfirmed) return true
-  largeImageConfirmed = window.confirm(copy.largeImageConfirm)
-  return largeImageConfirmed
+interface FilePreflightResult {
+  largeSizeConfirmed: boolean
 }
 
-async function confirmFileBeforeDecode(file: File) {
-  largeImageConfirmed = false
+function confirmLargeImageProcessing() {
+  if (sourceCanvas.width * sourceCanvas.height <= LARGE_IMAGE_PIXEL_COUNT) return true
+  if (currentImageLargeSizeConfirmed) return true
+  currentImageLargeSizeConfirmed = window.confirm(copy.largeImageConfirm)
+  return currentImageLargeSizeConfirmed
+}
+
+function releasePendingObjectUrl(url: string) {
+  URL.revokeObjectURL(url)
+  if (pendingObjectUrl === url) pendingObjectUrl = null
+}
+
+async function confirmFileBeforeDecode(
+  file: File,
+  requestId: number,
+): Promise<FilePreflightResult | null> {
   if (!isImageFileCandidate(file)) {
-    status.textContent = copy.errorStatus
-    status.className = 'status failure'
-    return false
+    if (requestId === loadRequestId) {
+      status.textContent = copy.errorStatus
+      status.className = 'status failure'
+    }
+    return null
   }
 
   if (!isTestedImageFile(file)) {
+    if (requestId !== loadRequestId) return null
     return window.confirm(copy.untestedFormatConfirm)
+      ? { largeSizeConfirmed: false }
+      : null
   }
 
+  let dimensions: Awaited<ReturnType<typeof readTestedImageDimensions>>
   try {
-    const dimensions = await readTestedImageDimensions(file)
-    if (!dimensions) {
-      largeImageConfirmed = window.confirm(copy.unknownImageSizeConfirm)
-      return largeImageConfirmed
-    }
-    if (dimensions.width * dimensions.height > LARGE_IMAGE_PIXEL_COUNT) {
-      largeImageConfirmed = window.confirm(copy.largeImageConfirm)
-      return largeImageConfirmed
-    }
+    dimensions = await readTestedImageDimensions(file)
   } catch {
-    largeImageConfirmed = window.confirm(copy.unknownImageSizeConfirm)
-    return largeImageConfirmed
+    if (requestId !== loadRequestId) return null
+    return window.confirm(copy.unknownImageSizeConfirm)
+      ? { largeSizeConfirmed: true }
+      : null
   }
-  return true
+  if (requestId !== loadRequestId) return null
+  if (!dimensions) {
+    return window.confirm(copy.unknownImageSizeConfirm)
+      ? { largeSizeConfirmed: true }
+      : null
+  }
+  if (dimensions.width * dimensions.height > LARGE_IMAGE_PIXEL_COUNT) {
+    return window.confirm(copy.largeImageConfirm)
+      ? { largeSizeConfirmed: true }
+      : null
+  }
+  return { largeSizeConfirmed: false }
 }
 
 function setPrivacyAvailability(isMobile: boolean) {
@@ -206,27 +230,34 @@ function setCanvasState(hasSource: boolean, hasResult: boolean) {
 }
 
 async function loadFile(file: File) {
-  if (!(await confirmFileBeforeDecode(file))) return
+  const requestId = ++loadRequestId
+  if (pendingObjectUrl) releasePendingObjectUrl(pendingObjectUrl)
+  const preflight = await confirmFileBeforeDecode(file, requestId)
+  if (!preflight || requestId !== loadRequestId) return
 
   const nextObjectUrl = URL.createObjectURL(file)
+  pendingObjectUrl = nextObjectUrl
   const image = new Image()
   image.decoding = 'async'
   image.src = nextObjectUrl
 
   try {
     await image.decode()
+    if (requestId !== loadRequestId) {
+      releasePendingObjectUrl(nextObjectUrl)
+      return
+    }
+    let requestLargeSizeConfirmed = preflight.largeSizeConfirmed
     if (
       image.naturalWidth * image.naturalHeight > LARGE_IMAGE_PIXEL_COUNT &&
-      !largeImageConfirmed
+      !requestLargeSizeConfirmed
     ) {
-      largeImageConfirmed = window.confirm(copy.largeImageConfirm)
-      if (!largeImageConfirmed) {
-        URL.revokeObjectURL(nextObjectUrl)
+      requestLargeSizeConfirmed = window.confirm(copy.largeImageConfirm)
+      if (!requestLargeSizeConfirmed) {
+        releasePendingObjectUrl(nextObjectUrl)
         return
       }
     }
-    if (objectUrl) URL.revokeObjectURL(objectUrl)
-    objectUrl = nextObjectUrl
     sourceCanvas.width = image.naturalWidth
     sourceCanvas.height = image.naturalHeight
     sourceCanvas.getContext('2d')!.drawImage(image, 0, 0)
@@ -240,6 +271,10 @@ async function loadFile(file: File) {
     resultCanvas.width = image.naturalWidth
     resultCanvas.height = image.naturalHeight
     resultCanvas.getContext('2d')!.clearRect(0, 0, resultCanvas.width, resultCanvas.height)
+    currentImageLargeSizeConfirmed = requestLargeSizeConfirmed
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+    objectUrl = nextObjectUrl
+    pendingObjectUrl = null
     currentFileName = `${file.name.replace(/\.[^.]+$/, '')}-scrubbed.png`
     fileMeta.textContent = `${file.name} · ${image.naturalWidth} × ${image.naturalHeight} · ${Math.round(file.size / 1024)} KB`
     processButton.disabled = false
@@ -249,7 +284,8 @@ async function loadFile(file: File) {
     status.className = 'status success'
     setCanvasState(true, false)
   } catch {
-    URL.revokeObjectURL(nextObjectUrl)
+    releasePendingObjectUrl(nextObjectUrl)
+    if (requestId !== loadRequestId) return
     status.textContent = copy.errorStatus
     status.className = 'status failure'
   }
@@ -266,9 +302,11 @@ function getOptions(): ProcessOptions {
 }
 
 function reset() {
+  loadRequestId += 1
+  if (pendingObjectUrl) releasePendingObjectUrl(pendingObjectUrl)
   if (objectUrl) URL.revokeObjectURL(objectUrl)
   objectUrl = null
-  largeImageConfirmed = false
+  currentImageLargeSizeConfirmed = false
   fileInput.value = ''
   sourceCanvas.width = 0
   sourceCanvas.height = 0
